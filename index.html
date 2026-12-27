@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kai Po Che! Makar Sankranti Kite Battle</title>
+<style>
+    * { margin:0; padding:0; box-sizing:border-box; font-family: Arial, sans-serif; }
+  body { background:#1a0533; display:flex; flex-direction:column; align-items:center; min-height:100vh; padding:12px; }
+  h1 { color:#ffd93d; font-size:30px; text-shadow:2px 2px #e84393; margin:6px 0 2px; text-align:center; }
+  p.sub { color:#fff; margin-bottom:10px; text-align:center; }
+  #wrap { position:relative; width:min(960px,96vw); }
+  canvas { width:100%; display:block; border:4px solid #ffd93d; border-radius:14px; background:linear-gradient(#87ceeb,#ffe8c9); touch-action:none; cursor:none; }
+  #hud { display:flex; justify-content:space-between; gap:8px; color:#fff; font-weight:bold; margin:8px 0; flex-wrap:wrap; }
+  .box { background:#6c1d9e; padding:8px 14px; border-radius:20px; }
+  #overlay { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; background:rgba(26,5,51,.72); border-radius:14px; color:#fff; padding:20px; }
+  #overlay h2 { color:#ffd93d; font-size:38px; margin-bottom:10px; }
+  #overlay p { max-width:560px; line-height:1.6; margin-bottom:16px; }
+  button { background:#ff6b35; color:#fff; border:none; padding:14px 34px; font-size:20px; font-weight:bold; border-radius:30px; cursor:pointer; box-shadow:0 4px #c1440e; }
+  button:hover { background:#ff8555; }
+  footer { color:#d9c7f5; margin-top:10px; text-align:center; font-size:14px; }
+</style>
+</head>
+<body>
+<h1>🪁 Kai Po Che!</h1>
+<p class="sub">Makar Sankranti Kite Battle</p>
+
+<div id="wrap">
+  <div id="hud">
+    <span class="box">Score: <span id="score">0</span></span>
+    <span class="box">Kites Cut: <span id="cut">0</span></span>
+    <span class="box">Lives: <span id="lives">❤️❤️❤️</span></span>
+    <span class="box">Time: <span id="time">60</span>s</span>
+    <span class="box">Wind: <span id="wind">➡️</span></span>
+  </div>
+  <canvas id="game" width="960" height="540"></canvas>
+  <div id="overlay">
+    <h2 id="title">Kai Po Che!</h2>
+    <p id="msg">Move your mouse or finger to fly your kite.<br>
+    Cut rival kites to score. Catch the golden kite for bonus points.<br>
+    Avoid the birds, and watch out for changing wind!</p>
+    <button id="startBtn">Start Game</button>
+  </div>
+</div>
+
+<footer>Move mouse / touch to fly • Rival kite = 10 points • Golden kite = 30 points • Bird = lose 1 life</footer>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+let playing = false, score = 0, cut = 0, lives = 3, timeLeft = 60;
+let lastTime = 0, spawnTimer = 0, windTimer = 0, wind = 1, invincible = 0;
+let enemies = [], birds = [], particles = [], clouds = [], floaters = [];
+
+const player = { x: W/2, y: H/2, tx: W/2, ty: H/2, angle: 0 };
+const colors = ['#e84393','#00b894','#0984e3','#d63031','#6c5ce7','#e17055','#00cec9'];
+
+for (let i = 0; i < 7; i++) clouds.push({ x: Math.random()*W, y: 30 + Math.random()*150, s: .6 + Math.random() });
+
+function setTarget(e) {
+  const r = canvas.getBoundingClientRect();
+  const cx = (e.touches ? e.touches[0].clientX : e.clientX);
+  const cy = (e.touches ? e.touches[0].clientY : e.clientY);
+  player.tx = (cx - r.left) * W / r.width;
+  player.ty = (cy - r.top) * H / r.height;
+}
+canvas.addEventListener('mousemove', setTarget);
+canvas.addEventListener('touchmove', e => { e.preventDefault(); setTarget(e); }, { passive:false });
+
+let audio;
+function beep(freq, dur) {
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = freq; o.type = 'sine';
+    g.gain.setValueAtTime(.15, audio.currentTime);
+    g.gain.exponentialRampToValueAtTime(.001, audio.currentTime + dur);
+    o.connect(g); g.connect(audio.destination);
+    o.start(); o.stop(audio.currentTime + dur);
+  } catch(e) {}
+}
+
+function updateHUD() {
+  document.getElementById('score').textContent = score;
+  document.getElementById('cut').textContent = cut;
+  document.getElementById('time').textContent = Math.ceil(timeLeft);
+  document.getElementById('lives').textContent = '❤️'.repeat(Math.max(lives,0)) || '💔';
+  document.getElementById('wind').textContent = wind > 0 ? '➡️' : '⬅️';
+}
+
+function spawnEnemy() {
+  const golden = Math.random() < 0.12;
+  const fromLeft = Math.random() < 0.5;
+  enemies.push({
+    x: fromLeft ? -50 : W + 50,
+    y: 60 + Math.random() * 320,
+    vx: (fromLeft ? 1 : -1) * (1.4 + Math.random() * 1.8),
+    vy: Math.random() * 1.2 - .6,
+    color: golden ? '#f9ca24' : colors[Math.floor(Math.random()*colors.length)],
+    golden: golden, wobble: Math.random() * 6
+  });
+}
+function spawnBird() {
+  const fromLeft = Math.random() < 0.5;
+  birds.push({ x: fromLeft ? -50 : W + 50, y: 70 + Math.random()*300,
+    vx: (fromLeft ? 1 : -1) * (2.2 + Math.random()*1.5), flap: Math.random()*6 });
+}
+function burst(x, y, color) {
+  for (let i = 0; i < 22; i++) particles.push({ x:x, y:y,
+    vx: Math.random()*6-3, vy: Math.random()*6-3, life: 40, color: color });
+}
+
+function drawKite(x, y, size, color, angle) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(angle);
+  ctx.beginPath();
+  ctx.moveTo(0, -size); ctx.lineTo(size*.72, 0); ctx.lineTo(0, size*1.25); ctx.lineTo(-size*.72, 0);
+  ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0,-size); ctx.lineTo(0,size*1.25);
+  ctx.moveTo(-size*.72,0); ctx.lineTo(size*.72,0); ctx.stroke();
+  ctx.strokeStyle = '#555'; ctx.beginPath(); ctx.moveTo(0, size*1.25);
+  for (let i = 1; i <= 4; i++) ctx.lineTo(Math.sin(i*1.6 + Date.now()/200)*7, size*1.25 + i*11);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawBackground() {
+  const sky = ctx.createLinearGradient(0,0,0,H);
+  sky.addColorStop(0,'#4aa3df'); sky.addColorStop(.65,'#aee3ff'); sky.addColorStop(1,'#ffe8c9');
+  ctx.fillStyle = sky; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle = '#ffd93d'; ctx.beginPath(); ctx.arc(855,78,42,0,7); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.92)';
+  clouds.forEach(c => {
+    c.x += .25 * wind; if (c.x > W+90) c.x = -90; if (c.x < -90) c.x = W+90;
+    ctx.beginPath();
+    ctx.arc(c.x,c.y,26*c.s,0,7); ctx.arc(c.x+30*c.s,c.y+4,20*c.s,0,7); ctx.arc(c.x-30*c.s,c.y+5,19*c.s,0,7);
+    ctx.fill();
+  });
+  const roofs = ['#8e44ad','#c0392b','#d35400','#16a085','#2c3e50','#b03a5b','#7d3c98','#ca6f1e'];
+  for (let i = 0; i < 8; i++) {
+    const bw = W/8, bh = 62 + (i%3)*24;
+    ctx.fillStyle = roofs[i]; ctx.fillRect(i*bw, H-bh, bw-3, bh);
+    ctx.fillStyle = '#ffeaa7';
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++)
+      ctx.fillRect(i*bw + 16 + c*34, H-bh + 14 + r*22, 15, 12);
+    ctx.fillStyle = '#fff'; ctx.font = '17px Arial';
+    ctx.fillText('🪁', i*bw + 44, H-bh - 8);
+  }
+}
+
+function drawBird(b) {
+  const f = Math.sin(Date.now()/90 + b.flap) * 10;
+  ctx.strokeStyle = '#2d3436'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(b.x-22, b.y-f); ctx.quadraticCurveTo(b.x-8, b.y+6, b.x, b.y);
+  ctx.quadraticCurveTo(b.x+8, b.y+6, b.x+22, b.y-f);
+  ctx.stroke();
+  ctx.fillStyle = '#2d3436'; ctx.beginPath(); ctx.arc(b.x, b.y, 6, 0, 7); ctx.fill();
+}
+
+function endGame() {
+  playing = false;
+  document.getElementById('title').textContent = lives <= 0 ? 'Kite Down!' : 'Kai Po Che! 🎉';
+  document.getElementById('msg').innerHTML =
+    'Final Score: <b>' + score + '</b><br>Kites Cut: <b>' + cut + '</b><br>' +
+    (score >= 200 ? 'Amazing! You are the Kite Champion! 🏆' :
+     score >= 100 ? 'Great flying! The sky is yours! 🪁' : 'Good try! Fly again and cut more kites!');
+  document.getElementById('startBtn').textContent = 'Play Again';
+  document.getElementById('overlay').style.display = 'flex';
+}
+
+function loop(t) {
+  const dt = Math.min((t - lastTime) / 16.7, 3) || 1;
+  lastTime = t;
+  drawBackground();
+
+  if (playing) {
+    timeLeft -= dt / 60;
+    if (timeLeft <= 0) { timeLeft = 0; updateHUD(); endGame(); }
+    spawnTimer -= dt; windTimer -= dt;
+    if (spawnTimer <= 0) { spawnEnemy(); if (Math.random() < .35) spawnBird(); spawnTimer = 55; }
+    if (windTimer <= 0) { wind = Math.random() < .5 ? -1 : 1; windTimer = 480; updateHUD(); }
+    if (invincible > 0) invincible -= dt;
+
+    player.x += (player.tx - player.x) * .12 + wind * .55;
+    player.y += (player.ty - player.y) * .12;
+    player.x = Math.max(35, Math.min(W-35, player.x));
+    player.y = Math.max(45, Math.min(H-105, player.y));
+    player.angle = (player.tx - player.x) * .004;
+
+    enemies = enemies.filter(e => {
+      e.x += (e.vx + wind*.5) * dt;
+      e.y += (e.vy + Math.sin(Date.now()/300 + e.wobble)*.8) * dt;
+      drawKite(e.x, e.y, e.golden ? 30 : 26, e.color, Math.sin(Date.now()/250+e.wobble)*.25);
+      if (Math.hypot(e.x-player.x, e.y-player.y) < 52) {
+        const pts = e.golden ? 30 : 10;
+        score += pts; cut++; burst(e.x, e.y, e.color);
+        floaters.push({ x:e.x, y:e.y, text:'+'+pts, life:45 });
+        beep(e.golden ? 990 : 660, .18); updateHUD();
+        return false;
+      }
+      return e.x > -80 && e.x < W+80 && e.y > -60 && e.y < H-60;
+    });
+
+    birds = birds.filter(b => {
+      b.x += b.vx * dt; drawBird(b);
+      if (invincible <= 0 && Math.hypot(b.x-player.x, b.y-player.y) < 42) {
+        lives--; invincible = 100; burst(player.x, player.y, '#ff4757');
+        beep(180, .35); updateHUD();
+        if (lives <= 0) endGame();
+        return false;
+      }
+      return b.x > -70 && b.x < W+70;
+    });
+    updateHUD();
+  } else {
+    enemies.forEach(e => drawKite(e.x, e.y, 26, e.color, .2));
+  }
+
+  particles = particles.filter(p => {
+    p.x += p.vx; p.y += p.vy; p.vy += .12; p.life--;
+    ctx.fillStyle = p.color; ctx.fillRect(p.x, p.y, 6, 6);
+    return p.life > 0;
+  });
+  floaters = floaters.filter(f => {
+    f.y -= 1; f.life--;
+    ctx.fillStyle = '#6c1d9e'; ctx.font = 'bold 24px Arial'; ctx.fillText(f.text, f.x, f.y);
+    return f.life > 0;
+  });
+
+  ctx.strokeStyle = 'rgba(60,60,60,.65)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(W/2, H-55);
+  ctx.quadraticCurveTo((W/2+player.x)/2 + wind*35, (H+player.y)/2, player.x, player.y+34);
+  ctx.stroke();
+
+  if (!(invincible > 0 && Math.floor(Date.now()/130) % 2 === 0))
+    drawKite(player.x, player.y, 34, '#ff6b35', player.angle);
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+document.getElementById('startBtn').addEventListener('click', () => {
+  score = 0; cut = 0; lives = 3; timeLeft = 60;
+  enemies = []; birds = []; particles = []; floaters = [];
+  spawnTimer = 10; windTimer = 480; invincible = 0; playing = true;
+  document.getElementById('overlay').style.display = 'none';
+  updateHUD(); beep(880, .2);
+});
+updateHUD();
+</script>
+</body>
+</html>
